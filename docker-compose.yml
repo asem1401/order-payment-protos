@@ -1,19 +1,33 @@
 version: "3.8"
 
 services:
-  order:
-    build: ./order-service
+  redis:
+    image: redis:7
     ports:
-      - "8080:8080"
-
-  payment:
-    build: ./payment-service
-
-  notification:
-    build: ./notification-service
+      - "6379:6379"
 
   rabbitmq:
     image: rabbitmq:3-management
     ports:
       - "5672:5672"
       - "15672:15672"
+
+  order:
+    build: ./order-service
+    ports:
+      - "8080:8080"
+    depends_on:
+      - redis
+      - rabbitmq
+
+  payment:
+    build: ./payment-service
+    depends_on:
+      - rabbitmq
+
+  notification:
+    build: ./notification-service
+    environment:
+      - PROVIDER_MODE=SIMULATED
+    depends_on:
+      - rabbitmq

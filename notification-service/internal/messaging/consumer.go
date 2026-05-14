@@ -1,13 +1,16 @@
 package messaging
-/
+
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"time"
 
 	"notification-service/internal/domain"
+	"notification-service/internal/provider"
 
 	amqp "github.com/rabbitmq/amqp091-go"
+	"github.com/redis/go-redis/v9"
 )
 
 func StartConsumer() {
@@ -27,72 +30,30 @@ func StartConsumer() {
 		log.Fatal(err)
 	}
 
-	
 	ch, err := conn.Channel()
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	
-	err = ch.ExchangeDeclare(
-		"dlx.exchange",
-		"direct",
-		true,
-		false,
-		false,
-		false,
-		nil,
-	)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	
-	_, err = ch.QueueDeclare(
-		"payment.dlq",
-		true,
-		false,
-		false,
-		false,
-		nil,
-	)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	
-	err = ch.QueueBind(
-		"payment.dlq",
-		"payment.dlq",
-		"dlx.exchange",
-		false,
-		nil,
-	)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	
 	args := amqp.Table{
 		"x-dead-letter-exchange":    "dlx.exchange",
 		"x-dead-letter-routing-key": "payment.dlq",
 	}
 
 	_, err = ch.QueueDeclare(
-		"payment.completed",
+		"order_created",
 		true,
 		false,
 		false,
 		false,
-		args,
+		args, // ✅ ТЕПЕРЬ СОВПАДАЕТ
 	)
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	
 	msgs, err := ch.Consume(
-		"payment.completed",
+		"order_created",
 		"",
 		false,
 		false,
@@ -106,80 +67,38 @@ func StartConsumer() {
 
 	log.Println("Notification service is listening...")
 
-	
-	processed := make(map[string]bool)
+	ctx := context.Background()
+	rdb := redis.NewClient(&redis.Options{
+		Addr: "redis:6379",
+	})
+
+	sender := provider.NewProvider()
 
 	for msg := range msgs {
 		var event domain.PaymentEvent
 
 		err := json.Unmarshal(msg.Body, &event)
 		if err != nil {
-			log.Println("unmarshal error:", err)
-			msg.Nack(false, false) 
+			msg.Nack(false, false)
 			continue
 		}
 
-	
-		if processed[event.EventID] {
+		key := "processed:" + event.EventID
+
+		exists, _ := rdb.Get(ctx, key).Result()
+		if exists == "1" {
 			msg.Ack(false)
 			continue
 		}
 
-		
-		if event.Email == "fail@test.com" {
-			headers := msg.Headers
-			retries := 0
-
-			if headers != nil && headers["x-retry"] != nil {
-	switch v := headers["x-retry"].(type) {
-	case int32:
-		retries = int(v)
-	case int64:
-		retries = int(v)
-	case int:
-		retries = v
-	default:
-		retries = 0
-	}
-}
-
-			if retries >= 3 {
-				log.Println("💀 Sent to DLQ:", event.Email)
-				msg.Nack(false, false) 
-				continue
-			}
-
-			log.Println("🔁 retry:", retries+1)
-
-			newHeaders := amqp.Table{
-				"x-retry": retries + 1,
-			}
-
-			
-			err = ch.Publish(
-				"",
-				"payment.completed",
-				false,
-				false,
-				amqp.Publishing{
-					ContentType: "application/json",
-					Body:        msg.Body,
-					Headers:     newHeaders,
-				},
-			)
-
-			if err != nil {
-				log.Println("republish error:", err)
-			}
-
-			msg.Ack(false)
+		err = sender.Send(event.Email, "Order created!")
+		if err != nil {
+			msg.Nack(false, false)
 			continue
 		}
 
-		
-		log.Println("📧 Email sent to:", event.Email)
-
-		processed[event.EventID] = true
+		rdb.Set(ctx, key, "1", time.Hour)
+		log.Println("✅ notification sent:", event.Email)
 
 		msg.Ack(false)
 	}

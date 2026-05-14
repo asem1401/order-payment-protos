@@ -2,39 +2,87 @@ package main
 
 import (
 	"log"
+	"time"
 
 	"github.com/gin-gonic/gin"
-	"google.golang.org/grpc"
+	amqp "github.com/rabbitmq/amqp091-go"
+	"github.com/redis/go-redis/v9"
 
-	grpcclient "order-service/internal/grpc"
-	"order-service/internal/transport/http"
-	"order-service/internal/usecase"
-
-	pb "order-service/proto/payment"
+	httpHandler "order-service/internal/transport/http"
+	"order-service/internal/repository"
 )
 
 func main() {
+	// 🔥 Redis
+	rdb := redis.NewClient(&redis.Options{
+		Addr: "redis:6379",
+	})
 
-	
-	conn, err := grpc.Dial("payment:50051", grpc.WithInsecure())
-	if err != nil {
-		log.Fatal("failed to connect to payment:", err)
+	// 🔥 RabbitMQ (retry)
+	var conn *amqp.Connection
+	var err error
+
+	for i := 0; i < 10; i++ {
+		conn, err = amqp.Dial("amqp://guest:guest@rabbitmq:5672/")
+		if err == nil {
+			break
+		}
+		log.Println("Waiting for RabbitMQ...")
+		time.Sleep(2 * time.Second)
 	}
 
-	paymentClient := pb.NewPaymentServiceClient(conn)
+	if err != nil {
+		log.Fatal("RabbitMQ connection failed")
+	}
 
-	client := grpcclient.NewClient(paymentClient)
+	ch, err := conn.Channel()
+	if err != nil {
+		log.Fatal(err)
+	}
 
+	// 🔥 DLX
+	err = ch.ExchangeDeclare(
+		"dlx.exchange",
+		"direct",
+		true,
+		false,
+		false,
+		false,
+		nil,
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
 
-	uc := usecase.NewOrderUsecase(client)
+	// 🔥 очередь (ОДИН РАЗ!)
+	args := amqp.Table{
+		"x-dead-letter-exchange":    "dlx.exchange",
+		"x-dead-letter-routing-key": "payment.dlq",
+	}
 
+	_, err = ch.QueueDeclare(
+		"order_created",
+		true,
+		false,
+		false,
+		false,
+		args,
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
 
-	handler := http.NewHandler(uc)
+	// 🔥 Repo
+	repo := repository.NewOrderRepo()
+
+	// 🔥 Handler
+	handler := httpHandler.NewHandler(repo, rdb, ch)
 
 	r := gin.Default()
 
 	r.POST("/orders", handler.CreateOrder)
+	r.GET("/orders/:id", handler.GetOrder)
 
-	log.Println("Order running :8080")
+	log.Println("Order service running on :8080")
 	r.Run(":8080")
 }
