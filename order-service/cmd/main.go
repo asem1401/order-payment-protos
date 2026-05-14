@@ -13,12 +13,12 @@ import (
 )
 
 func main() {
-	// 🔥 Redis
+	
 	rdb := redis.NewClient(&redis.Options{
 		Addr: "redis:6379",
 	})
 
-	// 🔥 RabbitMQ (retry)
+
 	var conn *amqp.Connection
 	var err error
 
@@ -40,7 +40,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	// 🔥 DLX
+	
 	err = ch.ExchangeDeclare(
 		"dlx.exchange",
 		"direct",
@@ -54,7 +54,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	// 🔥 очередь (ОДИН РАЗ!)
+	
 	args := amqp.Table{
 		"x-dead-letter-exchange":    "dlx.exchange",
 		"x-dead-letter-routing-key": "payment.dlq",
@@ -72,10 +72,10 @@ func main() {
 		log.Fatal(err)
 	}
 
-	// 🔥 Repo
+	
 	repo := repository.NewOrderRepo()
 
-	// 🔥 Handler
+	
 	handler := httpHandler.NewHandler(repo, rdb, ch)
 
 	r := gin.Default()

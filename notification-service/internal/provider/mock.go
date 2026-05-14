@@ -14,10 +14,10 @@ func NewMockSender() *MockSender {
 }
 
 func (m *MockSender) Send(to string, message string) error {
-	// 🔥 имитация задержки
+	
 	time.Sleep(2 * time.Second)
 
-	// 🔥 случайная ошибка (30%)
+
 	if rand.Intn(10) < 3 {
 		return errors.New("simulated failure")
 	}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/redis/go-redis/v9"
 
@@ -55,17 +56,20 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 
 	h.repo.Save(order)
 
-	// 🔥 событие
-	event := map[string]interface{}{
-		"event_id": fmt.Sprintf("%d", time.Now().UnixNano()),
-		"order_id": order.ID,
-		"amount":   order.Amount,
-		"email":    req.Email,
+	event := domain.PaymentEvent{
+		EventID: uuid.New().String(),
+		Email:   req.Email,
+		OrderID: order.ID,
 	}
 
-	body, _ := json.Marshal(event)
+	body, err := json.Marshal(event)
+	if err != nil {
+		log.Println("❌ marshal error:", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "event error"})
+		return
+	}
 
-	err := h.mq.Publish(
+	err = h.mq.Publish(
 		"",
 		"order_created",
 		false,
@@ -77,7 +81,7 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 	)
 
 	if err != nil {
-		log.Println("❌ Failed to publish:", err)
+		log.Println("❌ publish error:", err)
 	} else {
 		log.Println("✅ Order event sent to RabbitMQ")
 	}

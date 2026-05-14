@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"math/rand"
 	"time"
 
 	"notification-service/internal/domain"
@@ -14,18 +15,7 @@ import (
 )
 
 func StartConsumer() {
-	var conn *amqp.Connection
-	var err error
-
-	for i := 0; i < 10; i++ {
-		conn, err = amqp.Dial("amqp://guest:guest@rabbitmq:5672/")
-		if err == nil {
-			break
-		}
-		log.Println("Waiting for RabbitMQ...")
-		time.Sleep(3 * time.Second)
-	}
-
+	conn, err := amqp.Dial("amqp://guest:guest@rabbitmq:5672/")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -35,18 +25,13 @@ func StartConsumer() {
 		log.Fatal(err)
 	}
 
-	args := amqp.Table{
-		"x-dead-letter-exchange":    "dlx.exchange",
-		"x-dead-letter-routing-key": "payment.dlq",
-	}
-
 	_, err = ch.QueueDeclare(
 		"order_created",
 		true,
 		false,
 		false,
 		false,
-		args, // ✅ ТЕПЕРЬ СОВПАДАЕТ
+		nil,
 	)
 	if err != nil {
 		log.Fatal(err)
@@ -65,9 +50,8 @@ func StartConsumer() {
 		log.Fatal(err)
 	}
 
-	log.Println("Notification service is listening...")
+	log.Println("📡 Notification service is listening...")
 
-	ctx := context.Background()
 	rdb := redis.NewClient(&redis.Options{
 		Addr: "redis:6379",
 	})
@@ -75,31 +59,59 @@ func StartConsumer() {
 	sender := provider.NewProvider()
 
 	for msg := range msgs {
-		var event domain.PaymentEvent
+		go handleMessage(msg, rdb, sender)
+	}
+}
 
-		err := json.Unmarshal(msg.Body, &event)
-		if err != nil {
-			msg.Nack(false, false)
+func handleMessage(
+	msg amqp.Delivery,
+	rdb *redis.Client,
+	sender interface {
+		Send(string, string) error
+	},
+) {
+	ctx := context.Background()
+
+	var event domain.PaymentEvent
+
+	err := json.Unmarshal(msg.Body, &event)
+	if err != nil {
+		msg.Nack(false, false)
+		return
+	}
+
+	key := "processed:" + event.EventID
+
+	exists, _ := rdb.Get(ctx, key).Result()
+	if exists == "1" {
+		log.Println("⚠️ duplicate message skipped")
+		msg.Ack(false)
+		return
+	}
+
+	maxRetries := 5
+	success := false
+
+	for i := 1; i <= maxRetries; i++ {
+		log.Printf("Attempt %d to send email to %s", i, event.Email)
+
+		if rand.Intn(5) != 0 {
+			log.Println("❌ failed attempt")
+			time.Sleep(time.Second)
 			continue
 		}
 
-		key := "processed:" + event.EventID
+		log.Println("📧 Mock email sent to:", event.Email)
+		success = true
+		break
+	}
 
-		exists, _ := rdb.Get(ctx, key).Result()
-		if exists == "1" {
-			msg.Ack(false)
-			continue
-		}
-
-		err = sender.Send(event.Email, "Order created!")
-		if err != nil {
-			msg.Nack(false, false)
-			continue
-		}
-
+	if success {
 		rdb.Set(ctx, key, "1", time.Hour)
 		log.Println("✅ notification sent:", event.Email)
-
 		msg.Ack(false)
+	} else {
+		log.Println("💀 message failed after retries")
+		msg.Nack(false, false)
 	}
 }

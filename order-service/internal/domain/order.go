@@ -21,3 +21,9 @@ const (
 	StatusFailed    = "failed"
 	StatusCancelled = "cancelled"
 )
+
+type PaymentEvent struct {
+	EventID string `json:"event_id"`
+	Email   string `json:"email"`
+	OrderID string `json:"order_id"`
+}
